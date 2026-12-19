@@ -138,5 +138,5 @@ MIT — see [LICENSE](LICENSE).
 **Ramkumar Gupta** — Lead Software Engineer at Chargebee (ex-7-Eleven Global Solution Centre)
 - Portfolio: [https://www.ramkg.dev/](https://www.ramkg.dev/)
 - LinkedIn: [https://www.linkedin.com/in/ramkumar-gupta/](https://www.linkedin.com/in/ramkumar-gupta/)
-- GitHub: [https://github.com/Ram786](https://github.com/Ram786)
-- Related Systems Work: [ResolveAI — Multi-Tenant Corrective RAG & Guardrailed Agent Platform](https://github.com/Ram786/resolve-ai)
+- GitHub: [https://github.com/ramkg](https://github.com/ramkg)
+- Related Systems Work: [ResolveAI — Multi-Tenant Corrective RAG & Guardrailed Agent Platform](https://github.com/ramkg/resolve-ai)
