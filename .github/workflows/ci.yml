@@ -11,13 +11,13 @@ jobs:
     timeout-minutes: 35
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
-
+          package-manager-cache: false
       - name: Verify LF line endings
         run: node harness/normalize_lf.mjs --check
 
@@ -29,7 +29,7 @@ jobs:
 
       - name: Upload trial results on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: trial-results
           path: results/
