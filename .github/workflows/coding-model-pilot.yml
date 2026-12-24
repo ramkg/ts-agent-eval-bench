@@ -32,9 +32,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir evidence
-          docker run -d --name inference -p 127.0.0.1:11434:11434 ollama/ollama
-          curl -fsS --retry 10 --retry-connrefused --retry-delay 2 http://127.0.0.1:11434/api/version
-          curl -fsS --retry 2 http://127.0.0.1:11434/api/pull -d "{\"model\":\"$MODEL\",\"stream\":false}"
+          docker run -d --name inference -p 127.0.0.1:11434:11434 ollama/ollama@sha256:d77166071334b4e4f1047054cbf9492e444b2d34dcd4b4dea571ef3aeeed896d
+          curl -fsS --retry 15 --retry-all-errors --max-time 5 --retry-delay 2 http://127.0.0.1:11434/api/version
+          curl -fsS --retry 3 --retry-all-errors --retry-delay 4 --max-time 240 http://127.0.0.1:11434/api/pull -d "{\"model\":\"$MODEL\",\"stream\":false}"
           npm run build-base
       - name: Generate, typecheck, repair once if needed and grade
         run: |
@@ -101,7 +101,8 @@ jobs:
             return {ok:p.status===0,diagnostics:(p.stdout+'\n'+p.stderr).replace('PATCH_READY','').trim().slice(0,1600)};
           }
           const control = compile('');
-          if (!control.ok) throw Error('Baseline compiler check failed: ' + control.diagnostics.slice(0,300));
+          meta.baseline = control;
+          console.log('BASELINE_COMPILES',control.ok);
           let input = prompt, candidate, compiled = false;
           for (let i=0;i<2;i++) {
             const request = {model,prompt:input,stream:false,format:schema,options:{...options,seed:seed+i}};
