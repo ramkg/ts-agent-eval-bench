@@ -1,5 +1,22 @@
 name: Coding model pilot
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      size:
+        description: Model size
+        type: choice
+        options: ['all', '1.5b', '3b']
+        default: all
+      task:
+        description: Task ID
+        type: choice
+        options: ['all', '01', '02', '03']
+        default: all
+      seed:
+        description: Seed
+        type: choice
+        options: ['all', '17', '43']
+        default: all
 permissions:
   contents: read
 concurrency:
@@ -9,13 +26,13 @@ jobs:
   trial:
     if: github.ref == 'refs/heads/main' && github.event.repository.private == false
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 26
     strategy:
       fail-fast: false
       matrix:
-        model: ['1.5b', '3b']
-        task: ['01', '02', '03']
-        seed: [17, 43]
+        model: ${{ fromJSON(inputs.size == '3b' && '["3b"]' || inputs.size == '1.5b' && '["1.5b"]' || '["1.5b","3b"]') }}
+        task: ${{ fromJSON(inputs.task == '01' && '["01"]' || inputs.task == '02' && '["02"]' || inputs.task == '03' && '["03"]' || '["01","02","03"]') }}
+        seed: ${{ fromJSON(inputs.seed == '17' && '[17]' || inputs.seed == '43' && '[43]' || '[17,43]') }}
     env:
       MODEL: qwen2.5-coder:${{ matrix.model }}
       TASK: ${{ matrix.task }}
@@ -64,12 +81,13 @@ jobs:
           ].join('\n\n');
           const schema = {type:'object', required:['files'], properties:{files:{type:'array', minItems:1, maxItems:sources.length,
             items:{type:'object', required:['path','content'], properties:{path:{type:'string',enum:sources},content:{type:'string'}}}}}};
-          const api = async (route, body) => {
-            const res = await fetch('http://127.0.0.1:11434/api/' + route, body ? {
-              method:'POST', headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(600000)
-            } : {});
-            if (!res.ok) throw Error('Ollama ' + route + ': ' + res.status + ' ' + (await res.text()).slice(0,200));
-            return res.json();
+          // CPU generation can take longer than the default fetch header timeout.
+          const api = (route, body) => {
+            const args = ['-fsS','--max-time','600','http://127.0.0.1:11434/api/'+route];
+            if (body) args.push('-H','Content-Type: application/json','--data-binary','@-');
+            return JSON.parse(execFileSync('curl',args,{
+              input:body ? JSON.stringify(body) : '',encoding:'utf8',maxBuffer:8*1024*1024
+            }));
           };
           const options = {temperature:0.2, seed, num_predict:2048, num_ctx:16384, num_thread:4};
           const info = (await api('tags')).models.find(m => m.name === model);
