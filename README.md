@@ -8,6 +8,53 @@ Most coding evals either mock the database or run tests inside the same process 
 
 The host runner is plain Node.js ESM (`harness/*.mjs`) with zero third-party dependencies, so it runs directly on Windows PowerShell + Docker Desktop as well as Linux and macOS.
 
+## Coding model pilot
+
+**Six submissions compiled. All six failed the hidden checks.** Two sizes of Qwen2.5-Coder tackled the same three PostgreSQL tasks with the same repair loop and two seeds per task.
+
+| Model | Trials | Compiled | Graded | Passed | Output tokens | Inference (min) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1.5B | 6 | 2 | 6 | 0 | 9,510 | 16.1 |
+| 3B | 6 | 4 | 4 | 0 | 14,170 | 37.7 |
+
+None of the 12 trials passed. Of the 10 graded submissions, six failed behavioral checks and four still had TypeScript errors after a repair. Two trials produced no usable files and are marked **ungraded**. Token counts and inference minutes are totals per model, including repairs.
+
+- **IoT ingestion.** All four submissions compiled, but the grader flagged duplicate handling, event ordering and latency in each one. Replaying the same message across workers tests a guarantee the compiler cannot check.
+- **MCP pagination.** Both 3B submissions compiled. Both failed checks for cancellation under load, lossless pagination and page 900 latency. Neither 1.5B submission compiled.
+- **IAM authorization.** Neither size reached the behavioral tests. The 1.5B submissions failed type-checking. In both 3B trials, the initial response and the repair each reached the 2,048-token limit without returning a usable file set.
+
+[12 trial records](docs/qwen-coder-pilot.csv) · [Main run](https://github.com/ramkg/ts-agent-eval-bench/actions/runs/51546381446) · [Recovered trial](https://github.com/ramkg/ts-agent-eval-bench/actions/runs/51583154389) · [Run the pilot](https://github.com/ramkg/ts-agent-eval-bench/actions/workflows/coding-model-pilot.yml)
+
+<details>
+<summary>Method, reproduction steps and limitations</summary>
+
+### What the pilot measures
+
+Both Qwen2.5-Coder sizes used the same controller. It supplied the task instructions, application source, schema, project configuration and public smoke test. The model returned JSON with complete replacements for existing TypeScript files. It received one repair attempt after invalid output or compiler errors. A compiling first answer got no retry. The controller never passed hidden test feedback to the model.
+
+The last structurally valid submission went to the existing Docker grader in agent mode, even if the compiler reported errors. An invalid repair left the earlier valid submission in place. **Ungraded** means neither answer supplied a usable file set. A pass required a grader reward of 1. A successful pilot job means the measurement ran to completion.
+
+### Reproduce a result
+
+1. To inspect the workflow, open [Coding model pilot](https://github.com/ramkg/ts-agent-eval-bench/actions/workflows/coding-model-pilot.yml) here. To rerun it, enable Actions in a public fork and open the same workflow there. Select the model size, task ID and seed, or leave all three selectors at `all` to repeat the matrix. Only a manual dispatch on `main` starts inference.
+2. Compare the [original workflow](https://github.com/ramkg/ts-agent-eval-bench/blob/c6dc608d81132ded4c0e5122f1808c074b95cd1d/.github/workflows/coding-model-pilot.yml) and [recovery workflow](https://github.com/ramkg/ts-agent-eval-bench/blob/d26b0c434a9b630404bea6d4acbac8a55dd11ef4/.github/workflows/coding-model-pilot.yml) with the version you run. The second adds selectors and a longer HTTP response timeout. The prompt, generation settings, task sources and grader stayed the same.
+3. Inspect each job summary and its artifact. The workflow requests 14 days of retention for prompts, responses, diagnostics and available grader logs. The [CSV](docs/qwen-coder-pilot.csv) preserves the measurements, revision, job links and artifact SHA-256 digests.
+
+**Settings.** Seeds 17 and 43. Repair calls use the initial seed plus one. Temperature 0.2, context 16,384 tokens, maximum 2,048 generated tokens per call, four inference threads. Ollama ran locally on standard Ubuntu runners. Token counts and inference time include repairs. Time uses Ollama’s total durations and excludes Docker builds, compiler and grading time. No metered model API was used. Runner speed varies, so these times describe the pilot only.
+
+**Model identity.** The [1.5B IoT job](https://github.com/ramkg/ts-agent-eval-bench/actions/runs/51546381446/job/159307472032) and [3B MCP job](https://github.com/ramkg/ts-agent-eval-bench/actions/runs/51546381446/job/159307472121) reported Ollama 0.40.25. Compare the model digests in each artifact because tags can change.
+
+| Model | Observed digest |
+| --- | --- |
+| 1.5B | `d7372fd828518a4d38b1eb196c673c31a85f2ed302b3d1e406c4c2d1b64a0668` |
+| 3B | `f72c60cabf6237b07f6e632b2c48d533cef25eda2efbd34bed21c5e9c01e6225` |
+
+**Run history.** [Setup run](https://github.com/ramkg/ts-agent-eval-bench/actions/runs/51545271717) stopped before inference. [Main run](https://github.com/ramkg/ts-agent-eval-bench/actions/runs/51546381446) produced 11 results. A [request timeout](https://github.com/ramkg/ts-agent-eval-bench/actions/runs/51546381446/job/159307471858#step:5:132) interrupted the remaining job before the first answer arrived. Only that configuration was [repeated](https://github.com/ramkg/ts-agent-eval-bench/actions/runs/51583154389). No scored attempt was replaced. [Control suite](https://github.com/ramkg/ts-agent-eval-bench/actions/runs/51546352815) results are separate from model scores.
+
+**Limits.** Three public tasks and two seeds per model support a small pilot. The JSON format and token cap may influence results. These measurements say nothing about the relative performance of commercial coding agents.
+
+</details>
+
 ## Architecture
 
 ![Execution and Isolation Architecture](docs/architecture.svg)
