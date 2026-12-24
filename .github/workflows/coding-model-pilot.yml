@@ -1,0 +1,150 @@
+name: Coding model pilot
+on: workflow_dispatch
+permissions:
+  contents: read
+concurrency:
+  group: coding-model-pilot
+  cancel-in-progress: false
+jobs:
+  trial:
+    if: github.ref == 'refs/heads/main' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        model: ['1.5b', '3b']
+        task: ['01', '02', '03']
+        seed: [17, 43]
+    env:
+      MODEL: qwen2.5-coder:${{ matrix.model }}
+      TASK: ${{ matrix.task }}
+      SEED: ${{ matrix.seed }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Prepare local inference and isolated benchmark
+        run: |
+          set -euo pipefail
+          mkdir evidence
+          docker run -d --name inference -p 127.0.0.1:11434:11434 ollama/ollama
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 2 http://127.0.0.1:11434/api/version
+          curl -fsS --retry 2 http://127.0.0.1:11434/api/pull -d "{\"model\":\"$MODEL\",\"stream\":false}"
+          npm run build-base
+      - name: Generate, typecheck, repair once if needed and grade
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import {execFileSync, spawnSync} from 'node:child_process';
+          import {runTrial} from './harness/run_trial.mjs';
+          
+          const {MODEL: model, TASK: prefix, SEED, GITHUB_SHA, GITHUB_STEP_SUMMARY} = process.env;
+          const seed = Number(SEED);
+          const id = fs.readdirSync('tasks').find(n => n.startsWith(prefix + '-'));
+          if (!id || !/^0[123]-[a-z0-9-]+$/.test(id)) throw Error('Unknown task');
+          const task = 'tasks/' + id;
+          const app = task + '/environment/app/';
+          const read = path => fs.readFileSync(path, 'utf8');
+          const save = (name, data) => fs.writeFileSync('evidence/' + name, JSON.stringify(data, null, 2) + '\n');
+          const sources = fs.readdirSync(app + 'src', {recursive:true}).sort()
+            .filter(s => /^[a-zA-Z0-9_./-]+\.ts$/.test(s) && !s.includes('..')).map(s => 'src/' + s);
+          if (!sources.length) throw Error('No editable TypeScript files');
+          const context = [...sources, 'schema.sql', 'package.json', 'tsconfig.json', 'test/smoke.spec.ts']
+            .filter(p => fs.existsSync(app + p)).map(p => 'FILE ' + p + '\n' + read(app + p)).join('\n\n');
+          const prompt = [
+            'You are fixing a TypeScript application. Follow the task and keep public APIs compatible.',
+            'Use PostgreSQL and the installed packages. Only edit existing src TypeScript files.',
+            'Return a JSON object with files, an array of {path, content}. Supply complete replacement text for changed files only. No prose, diffs, fences or omitted code.',
+            read(task + '/instruction.md'), context
+          ].join('\n\n');
+          const schema = {type:'object', required:['files'], properties:{files:{type:'array', minItems:1, maxItems:sources.length,
+            items:{type:'object', required:['path','content'], properties:{path:{type:'string',enum:sources},content:{type:'string'}}}}}};
+          const api = async (route, body) => {
+            const res = await fetch('http://127.0.0.1:11434/api/' + route, body ? {
+              method:'POST', headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(600000)
+            } : {});
+            if (!res.ok) throw Error('Ollama ' + route + ': ' + res.status + ' ' + (await res.text()).slice(0,200));
+            return res.json();
+          };
+          const options = {temperature:0.2, seed, num_predict:2048, num_ctx:16384, num_thread:4};
+          const info = (await api('tags')).models.find(m => m.name === model);
+          if (!info) throw Error('Requested model unavailable');
+          const meta = {commit:GITHUB_SHA, id, model, seed, options, digest:info.digest, ollama:await api('version'),
+            image:execFileSync('docker',['inspect','--format','{{.Image}}','inference'],{encoding:'utf8'}).trim(),calls:[]};
+          save('config.json', meta);
+          console.log('MODEL',model,info.digest,'TASK',id,'SEED',seed,'OLLAMA',meta.ollama.version);
+          const image = 'ts-eval-' + id + ':local';
+          execFileSync('docker',['build','-q','-t',image,task+'/environment']);
+          function install(raw) {
+            const {files} = JSON.parse(raw);
+            if (!Array.isArray(files) || !files.length || files.length > sources.length) throw Error('Invalid file count');
+            const seen = new Set();
+            const lines = ['set -eu'];
+            for (const {path,content} of files) {
+              if (!sources.includes(path) || seen.has(path) || typeof content !== 'string' || !content.trim()) throw Error('Invalid replacement');
+              seen.add(path);
+              lines.push('printf %s ' + Buffer.from(content).toString('base64') + ' | base64 -d > ' + path);
+            }
+            return lines.join('\n') + '\n';
+          }
+          // Typecheck without running generated application code or exposing the runner filesystem.
+          function compile(script) {
+            const p=spawnSync('docker',['run','--rm','-i','--network=none','--user','agent','-w','/workspace',
+              '--cap-drop=ALL','--security-opt=no-new-privileges','--memory=1g','--pids-limit=128',image,'bash','-s'],
+              {input:script+'echo PATCH_READY\nif [ -x node_modules/.bin/tsc ]; then node_modules/.bin/tsc --noEmit --pretty false; else tsc --noEmit --pretty false; fi\n',encoding:'utf8',timeout:90000});
+            if (p.error || !p.stdout.includes('PATCH_READY') || ![0,1,2].includes(p.status)) throw Error('Compiler environment unavailable: ' + String(p.stderr).slice(0,300));
+            return {ok:p.status===0,diagnostics:(p.stdout+'\n'+p.stderr).replace('PATCH_READY','').trim().slice(0,1600)};
+          }
+          const control = compile('');
+          if (!control.ok) throw Error('Baseline compiler check failed: ' + control.diagnostics.slice(0,300));
+          let input = prompt, candidate, compiled = false;
+          for (let i=0;i<2;i++) {
+            const request = {model,prompt:input,stream:false,format:schema,options:{...options,seed:seed+i}};
+            save('request-'+i+'.json',request);
+            const result = await api('generate',request);
+            save('response-'+i+'.json',result);
+            const call = {input:result.prompt_eval_count,output:result.eval_count,stop:result.done_reason,ms:Math.round(result.total_duration/1e6)};
+            meta.calls.push(call);
+            let script;
+            try { script=install(result.response); } catch { call.status='invalid-output'; }
+            if (script) {
+              candidate=script;
+              const check=compile(script);
+              compiled=check.ok;
+              call.status=compiled?'compiled':'type-error';
+              call.diagnostics=check.diagnostics;
+            }
+            console.log('ATTEMPT', i+1, call.status, call.output, 'tokens', call.ms, 'ms');
+            save('config.json',meta);
+            if (compiled) break;
+            input=prompt+'\n\nRepair this previous answer. Return every changed file again, in full.\n'+result.response.slice(0,10000)+'\nFeedback: '+(call.diagnostics || 'Invalid or truncated JSON. Keep the solution concise.');
+          }
+          // Never pass model text to a host shell. The original runner applies only base64 file writes.
+          const grade=candidate ? runTrial(task,'agent',{agentCmd:candidate}) : null;
+          meta.graded=!!grade;
+          meta.compiled=compiled;
+          meta.reward=grade?.reward ?? null;
+          meta.reason=grade?.reason ?? 'invalid-output';
+          meta.pass=!!grade && grade.reward===1;
+          meta.tokens=meta.calls.reduce((n,c)=>n+c.output,0);
+          meta.inferenceMs=meta.calls.reduce((n,c)=>n+c.ms,0);
+          save('result.json',meta);
+          const safe=String(meta.reason).replace(/[^\w .-]/g,' ').slice(0,100);
+          const line=[model,id,seed,meta.calls.map(c=>c.status).join(' / '),meta.reward ?? 'ungraded',safe,meta.tokens,meta.inferenceMs].join(' | ');
+          console.log('PILOT_RESULT',line);
+          fs.appendFileSync(GITHUB_STEP_SUMMARY,'| Model | Task | Seed | Attempts | Reward | Reason | Output tokens | Inference ms |\n|---|---|---|---|---|---|---|---|\n| '+line+' |\n');
+          NODE
+      - name: Retain inputs, generations, diagnostics and grader evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pilot-${{ matrix.model }}-${{ matrix.task }}-${{ matrix.seed }}
+          retention-days: 14
+          path: |
+            evidence/
+            results/*/agent/
